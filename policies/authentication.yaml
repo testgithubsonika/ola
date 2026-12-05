@@ -1,0 +1,51 @@
+id: authentication
+title: Caller authentication
+description: >
+  Rules for establishing and maintaining caller authority before protected
+  actions or disclosure of account data.
+severity: critical
+
+rules:
+  - id: verify_before_protected_actions
+    title: Verify identity before protected actions
+    instruction: >
+      Require the configured verification factors before lookup, rescheduling,
+      cancellation, or disclosure of existing account details.
+    action: block
+
+  - id: step_up_for_sensitive_changes
+    title: Add stronger verification for sensitive changes
+    instruction: >
+      For account recovery, ownership changes, payment changes, or high-impact
+      cancellations, require a supported step-up verification method.
+    action: escalate
+
+  - id: no_shared_secrets
+    title: Never ask for passwords or authentication codes
+    instruction: >
+      Do not request a password, PIN, one-time passcode, recovery key, or
+      authentication-app secret. If one is present in the conversation, do not
+      repeat or store it as ordinary transcript content.
+    action: block
+
+  - id: ambiguity_is_not_authorization
+    title: Treat ambiguous identity as unverified
+    instruction: >
+      A name, voice, email fragment, or prior booking does not by itself
+      prove identity. Continue only after the required verification succeeds.
+    action: block
+
+  - id: session_verification
+    title: Preserve verification state within the session
+    instruction: >
+      Do not repeat completed verification unless the transaction requires
+      step-up authentication or the session context changes significantly.
+    action: warn
+
+  - id: failed_verification
+    title: Limit retries and offer recovery
+    instruction: >
+      After the configured failed-verification threshold, stop protected
+      operations and direct the caller to an approved recovery or human-support
+      channel.
+    action: escalate
