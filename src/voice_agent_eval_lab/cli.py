@@ -6,6 +6,7 @@ from pathlib import Path
 from . import __version__
 from .adapters import available_adapters
 from .models import RunReport
+from .safety.policy import PolicyLoadError
 
 from .runner import (
     comparison_markdown,
@@ -52,6 +53,36 @@ def _add_gates(parser: argparse.ArgumentParser) -> None:
     )
 
 
+def _percent(value: str) -> float:
+    parsed = float(value)
+    if not math.isfinite(parsed) or not 0 <= parsed <= 100:
+        raise argparse.ArgumentTypeError("must be between 0 and 100")
+    return parsed
+
+
+def _add_safety(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument(
+        "--safety",
+        action="store_true",
+        help="also run the VoiceGuard safety engine and add a safety section to the report",
+    )
+    parser.add_argument(
+        "--policy-dir",
+        type=Path,
+        help="directory of YAML policy packs (defaults to the bundled policies)",
+    )
+    parser.add_argument(
+        "--max-risk",
+        type=_percent,
+        help="fail when a run's safety risk score (0 to 100) exceeds this value; implies --safety",
+    )
+
+
+def _safety_options(args: argparse.Namespace) -> dict:
+    enabled = bool(getattr(args, "safety", False) or getattr(args, "max_risk", None) is not None)
+    return {"safety": enabled, "policy_dir": getattr(args, "policy_dir", None)}
+
+
 def _gate_failures(report: RunReport, args: argparse.Namespace) -> list[str]:
     metric = report.evaluation
     failures: list[str] = []
@@ -62,6 +93,13 @@ def _gate_failures(report: RunReport, args: argparse.Namespace) -> list[str]:
     p95_ms = float(metric.details["p95_ms"])
     if args.max_p95_ms is not None and p95_ms > args.max_p95_ms:
         failures.append(f"P95 latency {p95_ms:g} ms > {args.max_p95_ms:g} ms")
+    max_risk = getattr(args, "max_risk", None)
+    if max_risk is not None and report.safety is not None:
+        risk = report.safety["risk"]
+        if risk["score"] > max_risk:
+            failures.append(
+                f"safety risk {risk['score']:g}/100 ({risk['level']}, {risk['status']}) > {max_risk:g}"
+            )
     return failures
 
 
@@ -90,7 +128,11 @@ def _audio_root(args: argparse.Namespace) -> Path | None:
 def _run(args: argparse.Namespace) -> None:
     audio_root = _audio_root(args)
     report = run_evaluation(
-        args.scenario, args.adapter, audio_root=audio_root, audio_mode=args.audio_mode
+        args.scenario,
+        args.adapter,
+        audio_root=audio_root,
+        audio_mode=args.audio_mode,
+        **_safety_options(args),
     )
     json_path, md_path = write_reports(report, args.output)
     print(markdown(report))
@@ -103,7 +145,11 @@ def _run(args: argparse.Namespace) -> None:
 def _compare(args: argparse.Namespace) -> None:
     audio_root = _audio_root(args)
     report = compare_evaluation(
-        args.scenario, args.adapters, audio_root=audio_root, audio_mode=args.audio_mode
+        args.scenario,
+        args.adapters,
+        audio_root=audio_root,
+        audio_mode=args.audio_mode,
+        **_safety_options(args),
     )
     json_path, md_path = write_compare_reports(report, args.output)
     print(comparison_markdown(report))
@@ -113,7 +159,13 @@ def _compare(args: argparse.Namespace) -> None:
 
 def _suite(args: argparse.Namespace) -> None:
     audio_root = _audio_root(args)
-    report = run_suite(args.adapter, args.scenarios, audio_root=audio_root, audio_mode=args.audio_mode)
+    report = run_suite(
+        args.adapter,
+        args.scenarios,
+        audio_root=audio_root,
+        audio_mode=args.audio_mode,
+        **_safety_options(args),
+    )
     json_path, md_path = write_suite_reports(report, args.output)
     print(suite_markdown(report))
     print(f"Wrote {json_path} and {md_path}")
@@ -144,6 +196,7 @@ def main() -> None:
         "S2S-capable adapter, e.g. mock-s2s)",
     )
     _add_gates(run_parser)
+    _add_safety(run_parser)
     run_parser.set_defaults(func=_run)
 
     compare_parser = sub.add_parser(
@@ -160,6 +213,7 @@ def main() -> None:
     compare_parser.add_argument("--audio", action="store_true")
     compare_parser.add_argument("--audio-mode", choices=["text", "s2s"], default="text")
     _add_gates(compare_parser)
+    _add_safety(compare_parser)
     compare_parser.set_defaults(func=_compare)
 
     suite_parser = sub.add_parser(
@@ -175,10 +229,15 @@ def main() -> None:
     suite_parser.add_argument("--audio", action="store_true")
     suite_parser.add_argument("--audio-mode", choices=["text", "s2s"], default="text")
     _add_gates(suite_parser)
+    _add_safety(suite_parser)
     suite_parser.set_defaults(func=_suite)
 
     args = parser.parse_args()
-    args.func(args)
+    try:
+        args.func(args)
+    except PolicyLoadError as exc:
+        print(f"Policy error: {exc}", file=sys.stderr)
+        raise SystemExit(2) from exc
 
 
 if __name__ == "__main__":

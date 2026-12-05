@@ -1,5 +1,6 @@
 
 recursive-include docs *.md *.cast
-recursive-include examples *.md
+recursive-include examples *.md *.yaml
 recursive-include scenarios *.yaml
+recursive-include policies *.yaml
 recursive-include scripts *.sh

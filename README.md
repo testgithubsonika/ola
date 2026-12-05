@@ -122,6 +122,22 @@ asciinema play docs/voice-eval-demo.cast
 
 Regenerate it with `scripts/record-demo.sh` whenever the CLI output changes.
 
+## Safety evaluation (VoiceGuard)
+
+An optional mode audits conversations, tool calls, tool results and session
+state against versioned YAML policy packs and returns `PASS` / `FAIL` /
+`UNKNOWN` findings with an explainable risk score. Missing evidence is never
+treated as a violation.
+
+```bash
+voice-eval run --scenario basic_booking --adapter cascade --safety
+voice-eval suite --adapter cascade --safety --max-risk 40   # gate on risk
+```
+
+The API accepts `"safety": true` on `/runs` and `/compare`, and
+`POST /safety/verify` checks events you send directly. Existing behaviour is
+unchanged when the flag is off. See [docs/voiceguard.md](docs/voiceguard.md).
+
 ## Run the API
 
 ```bash
@@ -367,18 +383,3 @@ on any voice AI pipeline:
   to book a real test call, find a Hindi/regional-language speaker, or wait
   for a QA cycle to find out the agent mishandles that flow.
 
-## Troubleshooting
-
-- `python` too old: use `python3.11` or `python3.12` when creating the venv.
-- `voice-eval` not found: activate `.venv` and rerun the editable install.
-- Scenario not found: pass its filename without `.yaml`, and keep it under
-  `scenarios/`.
-- Port 8000 occupied: add `--port 8001` to the `uvicorn` command.
-- `.wav` files missing after `voice-eval run`: pass `--audio` (CLI) or set
-  `VOICE_EVAL_AUDIO=1` (API) — audio synthesis is opt-in to keep the default
-  run fast.
-
-This is intentionally a simulation and grading core, not a full product — it
-excludes telephony, authentication, billing, and a dashboard UI. It's the
-evaluation layer you embed around whichever real voice pipeline you build or
-buy.

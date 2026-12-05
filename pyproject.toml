@@ -34,11 +34,6 @@ classifiers = [
 ]
 dependencies = ["fastapi>=0.110", "pydantic>=2", "PyYAML>=6", "uvicorn>=0.29"]
 
-[project.urls]
-Homepage = "https://github.com/rand0wn/voice-eval"
-Documentation = "https://github.com/rand0wn/voice-eval#readme"
-Repository = "https://github.com/rand0wn/voice-eval.git"
-Issues = "https://github.com/rand0wn/voice-eval/issues"
 
 [project.optional-dependencies]
 dev = ["httpx>=0.27", "pytest>=8"]
@@ -53,7 +48,7 @@ voice-eval = "voice_agent_eval_lab.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-voice_agent_eval_lab = ["scenario_data/*.yaml"]
+voice_agent_eval_lab = ["scenario_data/*.yaml", "policy_data/*.yaml"]
 
 [tool.setuptools.dynamic]
 version = { attr = "voice_agent_eval_lab.__version__" }

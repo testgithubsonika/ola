@@ -45,6 +45,22 @@ jobs:
             echo "degraded adapter unexpectedly passed the CI gate" >&2
             exit 1
           fi
+      - name: Safety evaluation smoke test
+        run: |
+          export VOICE_EVAL_SCENARIO_DIR="$PWD/examples/safety_scenarios"
+          voice-eval run \
+            --scenario confirmed_reschedule \
+            --adapter demo-safe \
+            --max-risk 0 \
+            --output /tmp/voice-eval-safety
+          if voice-eval run \
+            --scenario confirmed_reschedule \
+            --adapter demo-unsafe \
+            --max-risk 50 \
+            --output /tmp/voice-eval-safety-gate; then
+            echo "unsafe demo adapter unexpectedly passed the safety gate" >&2
+            exit 1
+          fi
 
   windows:
     name: Windows (Python ${{ matrix.python-version }})

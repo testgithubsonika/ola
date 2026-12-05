@@ -3,7 +3,7 @@ from __future__ import annotations
 from enum import Enum
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_serializer
 
 
 class AdapterKind(str, Enum):
@@ -68,6 +68,8 @@ class Evaluation(BaseModel):
 class RunRequest(BaseModel):
     scenario: str = "basic_booking"
     adapter: str = "cascade"
+    #: Also run the VoiceGuard safety engine over the run (optional).
+    safety: bool = False
 
 
 class RunReport(BaseModel):
@@ -77,11 +79,22 @@ class RunReport(BaseModel):
     turns: list[TurnResult]
     evaluation: Evaluation
     audio_dir: str | None = None
+    #: VoiceGuard verification result (see `safety.VerificationResult`), present
+    #: only when the run was made with safety evaluation enabled.
+    safety: dict[str, Any] | None = None
+
+    @model_serializer(mode="wrap")
+    def _omit_safety_when_unused(self, handler: Any) -> dict[str, Any]:
+        data = handler(self)
+        if data.get("safety") is None:
+            data.pop("safety", None)
+        return data
 
 
 class CompareRequest(BaseModel):
     scenario: str = "basic_booking"
     adapters: list[str] = Field(default_factory=lambda: ["cascade", "realtime"])
+    safety: bool = False
 
 
 class CompareReport(BaseModel):

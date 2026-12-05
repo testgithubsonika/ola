@@ -216,3 +216,19 @@ def _pipecat_factory() -> VoicePipelineAdapter:
 
 
 register_adapter("pipecat", _pipecat_factory)
+
+
+def _demo_safe_factory() -> VoicePipelineAdapter:
+    from .safety.demo import SafeDemoAdapter
+
+    return SafeDemoAdapter()
+
+
+def _demo_unsafe_factory() -> VoicePipelineAdapter:
+    from .safety.demo import UnsafeDemoAdapter
+
+    return UnsafeDemoAdapter()
+
+
+register_adapter("demo-safe", _demo_safe_factory)
+register_adapter("demo-unsafe", _demo_unsafe_factory)

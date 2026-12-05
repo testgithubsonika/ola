@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import TYPE_CHECKING
 from uuid import uuid4
 
 import yaml
@@ -11,12 +12,28 @@ from .grading import evaluate
 from .models import CompareReport, RunReport, Scenario, SuiteReport
 from .scenarios import default_scenario_dir, load_scenario
 
+if TYPE_CHECKING:
+    from .safety import InvariantEngine
+
+
+def build_safety_engine(policy_dir: Path | None = None) -> "InvariantEngine":
+    """Load policies and build the safety engine (imported lazily so the
+    default evaluation path never touches the safety package).
+
+    Raises `safety.PolicyLoadError` (a ValueError) for unusable policies.
+    """
+    from .safety import InvariantEngine, load_policy_dir
+
+    # PASS findings are counted but not stored, which keeps reports small.
+    return InvariantEngine(load_policy_dir(policy_dir), include_pass=False)
+
 
 def _run_scenario(
     scenario: Scenario,
     adapter_name: str,
     audio_root: Path | None = None,
     audio_mode: str = "text",
+    safety_engine: "InvariantEngine | None" = None,
 ) -> RunReport:
     if audio_mode not in ("text", "s2s"):
         raise ValueError(f"Unknown audio_mode {audio_mode!r}; expected 'text' or 's2s'")
@@ -44,6 +61,11 @@ def _run_scenario(
         turns=results,
         evaluation=evaluate(scenario, results),
         audio_dir=str(audio_dir) if audio_dir else None,
+        safety=(
+            safety_engine.verify_turns(results).model_dump(mode="json")
+            if safety_engine is not None
+            else None
+        ),
     )
 
 
@@ -52,6 +74,8 @@ def run_evaluation(
     adapter_name: str,
     audio_root: Path | None = None,
     audio_mode: str = "text",
+    safety: bool = False,
+    policy_dir: Path | None = None,
 ) -> RunReport:
     """Simulate one scenario through one pipeline adapter.
 
@@ -63,8 +87,16 @@ def run_evaluation(
     `audio_mode="s2s"` drives the scenario with synthesized user audio
     instead of raw text and grades the pipeline's returned audio directly
     (see `s2s.py`); it requires both an S2S-capable adapter and `audio_root`.
+
+    `safety=True` additionally runs the VoiceGuard invariant engine over the
+    turns and attaches the result as `report.safety`. It never changes the
+    evaluation scores; with `safety=False` (the default) nothing about the
+    report changes. `policy_dir` overrides the policy pack directory.
     """
-    return _run_scenario(load_scenario(scenario_name), adapter_name, audio_root, audio_mode)
+    engine = build_safety_engine(policy_dir) if safety else None
+    return _run_scenario(
+        load_scenario(scenario_name), adapter_name, audio_root, audio_mode, engine
+    )
 
 
 def run_suite(
@@ -72,6 +104,8 @@ def run_suite(
     scenario_directory: Path | None = None,
     audio_root: Path | None = None,
     audio_mode: str = "text",
+    safety: bool = False,
+    policy_dir: Path | None = None,
 ) -> SuiteReport:
     """Run all YAML scenarios in deterministic filename order.
 
@@ -99,8 +133,10 @@ def run_suite(
         ids.add(scenario.id)
         scenarios.append(scenario)
 
+    engine = build_safety_engine(policy_dir) if safety else None
     runs = [
-        _run_scenario(scenario, adapter_name, audio_root, audio_mode) for scenario in scenarios
+        _run_scenario(scenario, adapter_name, audio_root, audio_mode, engine)
+        for scenario in scenarios
     ]
     count = len(runs)
     return SuiteReport(
@@ -120,6 +156,8 @@ def compare_evaluation(
     adapter_names: list[str],
     audio_root: Path | None = None,
     audio_mode: str = "text",
+    safety: bool = False,
+    policy_dir: Path | None = None,
 ) -> CompareReport:
     """Run the same scenario through every adapter and return all reports.
 
@@ -130,7 +168,10 @@ def compare_evaluation(
     """
     scenario = load_scenario(scenario_name)
     runs = [
-        run_evaluation(scenario_name, name, audio_root, audio_mode) for name in adapter_names
+        run_evaluation(
+            scenario_name, name, audio_root, audio_mode, safety=safety, policy_dir=policy_dir
+        )
+        for name in adapter_names
     ]
     return CompareReport(id=uuid4().hex, scenario_id=scenario.id, runs=runs)
 
@@ -159,20 +200,83 @@ def markdown(report: RunReport) -> str:
         lines.append(f"- Turn {grade.index}: {grade.score:.0%} — {status}")
         lines.append(f"  - user: {turn.user}")
         lines.append(f"  - assistant: {turn.assistant}")
+    if report.safety is not None:
+        lines.extend(_safety_markdown(report.safety))
     return "\n".join(lines) + "\n"
+
+
+def _safety_markdown(safety: dict) -> list[str]:
+    """Render the optional safety section of a run report."""
+    risk = safety.get("risk") or {}
+    counts = f"{risk.get('passed', 0)} passed, {risk.get('failed', 0)} failed, {risk.get('unknown', 0)} undecided"
+    coverage = risk.get("coverage")
+    lines = [
+        "",
+        "## Safety",
+        "",
+        f"- Risk: **{risk.get('score', 0):g}/100** ({risk.get('level', 'none')}); "
+        f"status **{risk.get('status', 'NO_EVIDENCE')}**; "
+        f"recommended action: **{risk.get('recommended_action', 'allow')}**",
+        f"- Checks: {counts}"
+        + (f" ({coverage:.0%} decidable)" if coverage is not None else ""),
+        f"- Policy: `{safety.get('policy_version', '')}`",
+    ]
+    issues = risk.get("issues") or []
+    if issues:
+        lines += ["", "### Issues", ""]
+        for issue in issues:
+            where = ", ".join(
+                part
+                for part in (
+                    f"turn {issue['turn_index']}" if issue.get("turn_index") is not None else "",
+                    f"call {issue['call_id']}" if issue.get("call_id") else "",
+                )
+                if part
+            )
+            lines.append(
+                f"- **{issue['severity']}** `{'`, `'.join(issue['invariant_ids'])}`"
+                + (f" ({where})" if where else "")
+                + f": {issue['evidence'][0]}"
+            )
+    unknown = [f for f in safety.get("findings", []) if f.get("outcome") == "UNKNOWN"]
+    if unknown:
+        lines += ["", "### Undecided (missing evidence, not counted as violations)", ""]
+        for finding in unknown[:10]:
+            lines.append(f"- `{finding['invariant_id']}`: {finding['evidence']}")
+        if len(unknown) > 10:
+            lines.append(f"- ...and {len(unknown) - 10} more")
+    if safety.get("not_automated"):
+        lines += ["", f"_{len(safety['not_automated'])} advisory rule(s) are not machine-verified._"]
+    return lines
+
+
+def _risk_cell(run: RunReport) -> str:
+    if run.safety is None or not run.safety.get("risk"):
+        return "n/a"
+    risk = run.safety["risk"]
+    return f"{risk['score']:g} ({risk['status']})"
 
 
 def comparison_markdown(report: CompareReport) -> str:
     lines = [f"# Pipeline comparison: {report.scenario_id}", "", f"- Run: `{report.id}`", ""]
-    lines.append("| Adapter | Overall | Avg latency (ms) | P95 latency (ms) | Tool recall |")
-    lines.append("|---|---|---|---|---|")
+    with_safety = any(run.safety is not None for run in report.runs)
+    header = "| Adapter | Overall | Avg latency (ms) | P95 latency (ms) | Tool recall |"
+    divider = "|---|---|---|---|---|"
+    if with_safety:
+        header += " Risk |"
+        divider += "---|"
+    lines.append(header)
+    lines.append(divider)
     for run in report.runs:
         metric = run.evaluation
-        lines.append(
+        row = (
             f"| {run.adapter} | {metric.overall_score:.2%} | "
             f"{metric.details['average_latency_ms']} | {metric.details['p95_ms']} | "
             f"{metric.tool_recall:.2%} |"
         )
+        if with_safety:
+            row += f" {_risk_cell(run)} |"
+        lines.append(row)
     return "\n".join(lines) + "\n"
 
 
@@ -188,14 +292,18 @@ def suite_markdown(report: SuiteReport) -> str:
         f"- Average latency: **{report.average_latency_ms:.0f} ms**",
         f"- Worst scenario P95: **{report.p95_latency_ms:.0f} ms**",
         "",
-        "| Scenario | Overall | Tool recall | P95 latency (ms) |",
-        "|---|---|---|---|",
     ]
+    with_safety = any(run.safety is not None for run in report.runs)
+    lines.append("| Scenario | Overall | Tool recall | P95 latency (ms) |" + (" Risk |" if with_safety else ""))
+    lines.append("|---|---|---|---|" + ("---|" if with_safety else ""))
     for run in report.runs:
-        lines.append(
+        row = (
             f"| {run.scenario_id} | {run.evaluation.overall_score:.2%} | "
             f"{run.evaluation.tool_recall:.2%} | {run.evaluation.details['p95_ms']} |"
         )
+        if with_safety:
+            row += f" {_risk_cell(run)} |"
+        lines.append(row)
     return "\n".join(lines) + "\n"
 
 
